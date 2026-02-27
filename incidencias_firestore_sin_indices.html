@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Incidencias — Registro y Reporte (Firestore sin índices compuestos)</title>
+  <style>
+    :root{ --bg:#0f172a; --panel:#111827; --panel-2:#0b1220; --muted:#94a3b8; --text:#e5e7eb; --primary:#22c55e; --warn:#f59e0b; --blue:#3b82f6; --border:#1f2937; --chip:#0b3b23; }
+    body{ margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Helvetica,Arial,sans-serif; background:linear-gradient(180deg,var(--bg),#020617 70%); color:var(--text);} 
+    .container{max-width:1200px; margin:24px auto; padding:0 16px}
+    .card{background:linear-gradient(180deg,var(--panel),var(--panel-2)); border:1px solid var(--border); border-radius:16px; box-shadow:0 10px 30px rgba(0,0,0,.35)}
+    .card-header{display:flex; gap:12px; align-items:center; justify-content:space-between; padding:18px 20px; border-bottom:1px solid var(--border)}
+    .title{font-weight:700; font-size:20px}
+    .subtitle{color:var(--muted); font-size:13px}
+    .card-body{padding:18px 20px}
+    .row{display:flex; gap:12px; flex-wrap:wrap}
+    .field{display:flex; flex-direction:column; gap:6px; min-width:220px}
+    label{font-size:13px; color:#94a3b8}
+    input[type="date"], select, input[type="text"], input[type="file"]{ background:#0b1020; border:1px solid var(--border); color:#e5e7eb; border-radius:10px; padding:10px 12px; outline:none; transition:border .2s ease; font-size:14px }
+    input[type="date"]:focus, select:focus, input[type="text"]:focus, input[type="file"]:focus{border-color:#334155}
+    .btn{background:var(--primary); color:#00150a; border:none; border-radius:999px; padding:10px 14px; font-weight:700; cursor:pointer; transition:transform .05s ease, filter .2s ease; font-size:14px}
+    .btn:hover{filter:brightness(1.1)} .btn:active{transform:scale(.98)} .btn.secondary{background:#0f172a; color:#e5e7eb; border:1px solid var(--border)} .btn.warn{background:#f59e0b; color:#1f1300} .btn.blue{background:#3b82f6}
+    .toolbar{display:flex; gap:10px; flex-wrap:wrap; align-items:center}
+    .toolbar.note{font-size:12px; color:#94a3b8}
+    table{width:100%; border-collapse:collapse;} th, td{border-bottom:1px solid var(--border); padding:10px} th{font-size:12px; color:#94a3b8; text-align:left} tbody tr:hover{background:#0b1020} .sticky-head{position:sticky; top:0; background:linear-gradient(180deg,var(--panel),var(--panel-2)); z-index:2}
+    .chip{display:inline-flex; align-items:center; gap:8px; font-size:12px; border:1px dashed #1d2a21; background:var(--chip); color:#b6f3cf; padding:6px 10px; border-radius:999px}
+    .footer{color:#94a3b8; font-size:12px; margin-top:18px}
+    .hint{font-size:12px; color:#9ca3af}
+    .badge{display:inline-flex; gap:6px; align-items:center; padding:6px 10px; border-radius:999px; border:1px solid var(--border); background:#0b1020; color:#cbd5e1; font-size:12px}
+    .section-title{margin:18px 0 8px; font-weight:800; color:#cbd5e1}
+  </style>
+
+  <!-- SheetJS loader -->
+  <script>
+    (function(){
+      const sources = [
+        './libs/xlsx.full.min.js',
+        'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+        'https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js',
+        'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'
+      ];
+      function loadSheetJS(i){
+        if(i>=sources.length){ console.warn('[XLSX] No se cargó. Importar/Exportar se desactivan.'); return; }
+        const s = document.createElement('script'); s.src = sources[i]; s.async = true;
+        s.onload = ()=>{ console.log('[XLSX] OK', sources[i]); window._xlsxReady = true; };
+        s.onerror = ()=>{ console.warn('[XLSX] Falla', sources[i]); loadSheetJS(i+1); };
+        document.head.appendChild(s);
+      }
+      loadSheetJS(0);
+    })();
+  </script>
+
+  <!-- Firebase SDK (modular) -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+    import { getFirestore, collection, doc, setDoc, getDoc, getDocs, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyB1R67L6ou_4vm559nIAJ-GxqKRUJ44MoY",
+      authDomain: "control-de-incidencias-e78b1.firebaseapp.com",
+      projectId: "control-de-incidencias-e78b1",
+      storageBucket: "control-de-incidencias-e78b1.firebasestorage.app",
+      messagingSenderId: "805311478315",
+      appId: "1:805311478315:web:29673acb44feb2c282c86e"
+    };
+
+    const app = initializeApp(firebaseConfig);
+
+    const auth = getAuth(app);
+    signInAnonymously(auth).catch(err => console.error('[Auth] Error anónimo:', err));
+    onAuthStateChanged(auth, (user) => {
+      if (user) console.log('[Auth] Conectado (anónimo):', user.uid);
+    });
+
+    const db = getFirestore(app);
+    window.__db = db;
+    window.__fire = { collection, doc, setDoc, getDoc, getDocs, query, where, orderBy };
+    window.dispatchEvent(new Event('firestore-ready'));
+  </script>
+
+  <script>
+    // Normaliza encabezados
+    function norm(s){
+      return String(s||'')
+        .toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+        .replace(/[_-]+/g,' ')
+        .replace(/\s+/g,' ')
+        .trim();
+    }
+  </script>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="title">Registro de Incidencias</div>
+          <div class="subtitle">Funciona sin índices compuestos (usa filtros en cliente cuando es necesario).</div>
+        </div>
+        <div class="chip" id="chip-empleados">Sin empleados cargados</div>
+      </div>
+
+      <div class="card-body">
+        <div class="toolbar" style="margin:0 0 12px; border:1px solid var(--border); padding:12px; border-radius:12px">
+          <div class="field" style="min-width:220px">
+            <label>Catálogo de Empleados</label>
+            <div class="toolbar">
+              <button class="btn blue" id="btnLoadEmpleadosFS">Cargar catálogo desde Firestore</button>
+              <button class="btn warn" id="btnPublishEmpleadosFS" title="Publica los empleados cargados por Excel hacia Firestore">Publicar catálogo en Firestore</button>
+              <span class="hint">Puedes operar sin índices compuestos; si existen, se usarán, si no, habrá fallback.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="row" style="align-items:flex-end">
+          <div class="field" style="flex:1 1 360px">
+            <label>Cargar Excel de empleados (.xlsx / .xls)</label>
+            <input type="file" id="file" accept=".xlsx,.xls" />
+          </div>
+          <div class="field" style="display:none">
+            <input type="date" id="fecha" />
+          </div>
+          <div class="field">
+            <label> </label>
+            <button class="btn secondary" id="btnLimpiar">Limpiar</button>
+          </div>
+        </div>
+
+        <div class="toolbar note" style="margin:8px 0 16px;">
+          <span>Fuente activa del catálogo: <b id="badgeFuente">(ninguna)</b></span>
+        </div>
+
+        <div class="toolbar" style="margin:14px 0; border:1px solid var(--border); padding:12px; border-radius:12px">
+          <div class="field" style="min-width:220px">
+            <label>Matrícula (ID)</label>
+            <input type="text" id="matriculaQuick" placeholder="Escribe o escanea y Enter" />
+            <span class="hint">Enter para buscar. Si existe, verás sus datos.</span>
+          </div>
+          <div class="field" style="min-width:220px">
+            <label>Fecha</label>
+            <input type="date" id="fechaQuick" />
+          </div>
+          <div class="field" style="min-width:220px">
+            <label>Incidencia</label>
+            <select id="incidenciaQuick"></select>
+          </div>
+          <div class="field" style="min-width:160px">
+            <label> </label>
+            <button class="btn" id="btnRegistrarQuick">Ingresar</button>
+          </div>
+          <div style="flex:1"></div>
+          <div class="field" style="min-width:420px">
+            <label>Empleado encontrado</label>
+            <div id="infoEmpleado" style="display:grid; grid-template-columns:1fr; gap:6px">
+              <span class="badge" id="infoNombre">Nombre: —</span>
+              <span class="badge" id="infoCategoria">Categoría: —</span>
+              <span class="badge" id="infoTurno">Turno: —</span>
+              <span class="badge" id="infoDescanso">Descanso: —</span>
+              <span class="badge" id="infoFaltas">Faltas (mes): 0 · Faltas (histórico): 0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-title" style="display:flex; align-items:center; justify-content:space-between">
+          <span>Registros trabajador</span>
+          <label style="display:flex; gap:8px; align-items:center; font-weight:normal; color:#cbd5e1; font-size:12px">
+            Ordenar por fecha:
+            <select id="ordenTrab" style="background:#0b1020; border:1px solid var(--border); color:#e5e7eb; border-radius:8px; padding:6px 8px; font-size:12px">
+              <option value="desc">Más reciente primero</option>
+              <option value="asc">Más antiguo primero</option>
+            </select>
+          </label>
+        </div>
+
+        <div style="overflow:auto; max-height:40vh; border:1px solid var(--border); border-radius:12px">
+          <table id="reporte">
+            <thead class="sticky-head">
+              <tr>
+                <th style="min-width:140px">Matrícula</th>
+                <th style="min-width:220px">Nombre</th>
+                <th style="min-width:160px">Categoría</th>
+                <th style="min-width:120px">Turno</th>
+                <th style="min-width:120px">Descanso</th>
+                <th style="min-width:160px">Fecha incidencia</th>
+                <th style="min-width:160px">Incidencia</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <div class="section-title">Consulta por rango de fechas</div>
+        <div class="toolbar" style="margin:10px 0; border:1px solid var(--border); padding:12px; border-radius:12px">
+          <div class="field" style="min-width:220px">
+            <label>Matrícula (ID)</label>
+            <input type="text" id="rangoMatricula" placeholder="Escribe o escanea..." />
+          </div>
+          <div class="field" style="min-width:200px">
+            <label>Fecha inicio</label>
+            <input type="date" id="rangoInicio" />
+          </div>
+          <div class="field" style="min-width:200px">
+            <label>Fecha fin</label>
+            <input type="date" id="rangoFin" />
+          </div>
+          <div class="field" style="min-width:200px">
+            <label>Incidencia (opcional)</label>
+            <select id="rangoIncidencia">
+              <option value="">Todas</option>
+              <option value="FALTA">FALTA</option>
+              <option value="TxT">TxT</option>
+              <option value="BECA">BECA</option>
+              <option value="LICENCIA">LICENCIA</option>
+              <option value="VACACIONES">VACACIONES</option>
+            </select>
+          </div>
+          <div class="field" style="min-width:160px">
+            <label> </label>
+            <button class="btn blue" id="btnRangoBuscar">Buscar</button>
+          </div>
+        </div>
+
+        <div style="overflow:auto; max-height:35vh; border:1px solid var(--border); border-radius:12px">
+          <table id="reporteRango">
+            <thead class="sticky-head">
+              <tr>
+                <th style="min-width:140px">Matrícula</th>
+                <th style="min-width:220px">Nombre</th>
+                <th style="min-width:160px">Categoría</th>
+                <th style="min-width:120px">Turno</th>
+                <th style="min-width:120px">Descanso</th>
+                <th style="min-width:160px">Fecha incidencia</th>
+                <th style="min-width:160px">Incidencia</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <div class="toolbar" style="margin:14px 0">
+          <button class="btn warn" id="btnReporteExcel">Reporte en Excel</button>
+          <div style="flex:1"></div>
+          <div class="field" style="min-width:220px">
+            <label>Búsqueda por matrícula</label>
+            <input type="text" id="buscarMatricula" placeholder="Buscar/filtrar en registros..." />
+          </div>
+        </div>
+
+        <div class="footer">
+          <p>Para usar <b>Importar/Exportar Excel</b> sin Internet, coloca <code>xlsx.full.min.js</code> en la carpeta <code>libs</code> junto a este archivo.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function(){
+  'use strict';
+
+  function whenFirestoreReady(){
+    return new Promise(resolve => {
+      if (window.__db && window.__fire) return resolve();
+      window.addEventListener('firestore-ready', () => resolve(), { once:true });
+    });
+  }
+
+  whenFirestoreReady().then(() => {
+    const $  = sel => document.querySelector(sel);
+    const $$ = sel => Array.from(document.querySelectorAll(sel));
+
+    const fileInput = $('#file');
+    const fecha = $('#fecha');
+    const reporte = $('#reporte tbody');
+    const reporteRango = $('#reporteRango tbody');
+    const buscarMatricula = $('#buscarMatricula');
+    const chipEmpleados = $('#chip-empleados');
+    const btnLimpiar = $('#btnLimpiar');
+    const matriculaQuick = $('#matriculaQuick');
+    const incidenciaQuick = $('#incidenciaQuick');
+    const fechaQuick = $('#fechaQuick');
+    const btnRegistrarQuick = $('#btnRegistrarQuick');
+    const rangoMatricula = $('#rangoMatricula');
+    const rangoInicio = $('#rangoInicio');
+    const rangoFin = $('#rangoFin');
+    const rangoIncidencia = $('#rangoIncidencia');
+    const btnRangoBuscar = $('#btnRangoBuscar');
+    const btnReporteExcel = $('#btnReporteExcel');
+    const ordenTrab = $('#ordenTrab');
+    const infoNombre = $('#infoNombre');
+    const infoCategoria = $('#infoCategoria');
+    const infoTurno = $('#infoTurno');
+    const infoDescanso = $('#infoDescanso');
+    const infoFaltas = $('#infoFaltas');
+
+    const btnLoadEmpleadosFS = $('#btnLoadEmpleadosFS');
+    const btnPublishEmpleadosFS = $('#btnPublishEmpleadosFS');
+    const badgeFuente = $('#badgeFuente');
+
+    const INCIDENCIAS = ['', 'FALTA', 'TxT', 'BECA', 'LICENCIA', 'VACACIONES'];
+    (function(){
+      incidenciaQuick.innerHTML='';
+      INCIDENCIAS.forEach(v=>{ const o=document.createElement('option'); o.value=v; o.textContent=v || '—'; incidenciaQuick.appendChild(o); });
+    })();
+
+    const hoy = new Date();
+    const yyyy = hoy.getFullYear();
+    const mm = String(hoy.getMonth()+1).padStart(2,'0');
+    const dd = String(hoy.getDate()).padStart(2,'0');
+    const hoyStr = `${yyyy}-${mm}-${dd}`;
+    fecha.value = hoyStr; fechaQuick.value = hoyStr; rangoInicio.value = hoyStr; rangoFin.value = hoyStr;
+
+    let headers = [];
+    let rawRows = [];
+    let empleados = [];
+    let indexById = new Map();
+    let ultimoTrabajador = null;
+    let fuenteCatalogo = '(ninguna)';
+
+    const db = window.__db;
+    const { collection, doc, setDoc, getDoc, getDocs, query, where, orderBy } = window.__fire || {};
+    const COL_H = 'historial';
+    const COL_E = 'empleados';
+
+    function updateFuente(f){ fuenteCatalogo = f; badgeFuente.textContent = f; }
+    function setChip(){ chipEmpleados.textContent = empleados.length ? `${empleados.length} empleado(s)` : 'Sin empleados cargados'; }
+    function buildIndexById(){ indexById.clear(); empleados.forEach((e,idx)=>{ const key=(e.id||'').toString().trim(); if(!key) return; if(!indexById.has(key)) indexById.set(key,[]); indexById.get(key).push(idx); }); }
+
+    // ======= Fallback helpers (evitan necesitar índices compuestos) =======
+    async function fetchHistorialById(id){
+      // Una sola condición: id == (no requiere índice compuesto)
+      const qRef = query(collection(db, COL_H), where('id','==', String(id)));
+      const snap = await getDocs(qRef);
+      const out = []; snap.forEach(d=> out.push(d.data()));
+      return out;
+    }
+
+    function sortByFecha(arr, direction){
+      const dir = (direction === 'asc') ? 1 : -1;
+      return arr.sort((a,b)=> (a.fecha||'').localeCompare(b.fecha||'') * dir);
+    }
+
+    // ======= Historial (con intento de consulta optimizada y fallback) =======
+    async function cargarHistorialTrabajador(id){
+      const direction = (ordenTrab && ordenTrab.value) === 'asc' ? 'asc' : 'desc';
+      // Intento optimizado (puede requerir índice)
+      try{
+        const qRef = query(collection(db, COL_H), where('id','==', String(id)), orderBy('fecha', direction));
+        const snap = await getDocs(qRef);
+        const out = []; snap.forEach(d=> out.push(d.data()));
+        return out; // Éxito con índice
+      }catch(err){
+        console.warn('[FS] cargarHistorialTrabajador → usando fallback sin índice', err?.message||err);
+        // Fallback: solo id == y ordenamos en cliente
+        const out = await fetchHistorialById(id);
+        return sortByFecha(out, direction);
+      }
+    }
+
+    async function cargarHistorialRangoTrabajador(id, fInicio, fFin){
+      // Intento optimizado (requiere índice compuesto)
+      try{
+        const qRef = query(collection(db, COL_H), where('id','==', String(id)), where('fecha','>=', fInicio), where('fecha','<=', fFin), orderBy('fecha','asc'));
+        const snap = await getDocs(qRef);
+        const out = []; snap.forEach(d=> out.push(d.data()));
+        return out;
+      }catch(err){
+        console.warn('[FS] cargarHistorialRangoTrabajador → fallback sin índice', err?.message||err);
+        // Fallback: traer por id y filtrar en cliente
+        const all = await fetchHistorialById(id);
+        return sortByFecha(all.filter(h => (h.fecha||'') >= fInicio && (h.fecha||'') <= fFin), 'asc');
+      }
+    }
+
+    function yyyy_mm(fechaStr){ if(!fechaStr) return ''; const p=fechaStr.split('-'); return p.length>=2 ? (p[0]+'-'+p[1]) : ''; }
+
+    async function contarFaltasMes(id, fechaStr){
+      const ym = yyyy_mm(fechaStr); if (!ym) return 0;
+      const inicio = `${ym}-01`; const fin = `${ym}-31`;
+      // Intento optimizado (id==, incidencia==, fecha rango) → índice compuesto
+      try{
+        const qRef = query(collection(db, COL_H), where('id','==', String(id)), where('incidencia','==','FALTA'), where('fecha','>=', inicio), where('fecha','<=', fin));
+        const snap = await getDocs(qRef);
+        return snap.size;
+      }catch(err){
+        console.warn('[FS] contarFaltasMes → fallback sin índice', err?.message||err);
+        // Fallback: traer por id y filtrar en cliente
+        const all = await fetchHistorialById(id);
+        return all.filter(h => h.incidencia==='FALTA' && (h.fecha||'')>=inicio && (h.fecha||'')<=fin).length;
+      }
+    }
+
+    async function contarFaltasHistorico(id){
+      // Intento optimizado (id==, incidencia==) → puede requerir índice compuesto
+      try{
+        const qRef = query(collection(db, COL_H), where('id','==', String(id)), where('incidencia','==','FALTA'));
+        const snap = await getDocs(qRef);
+        return snap.size;
+      }catch(err){
+        console.warn('[FS] contarFaltasHistorico → fallback sin índice', err?.message||err);
+        const all = await fetchHistorialById(id);
+        return all.filter(h => h.incidencia==='FALTA').length;
+      }
+    }
+
+    function fmtMX(fechaISO){ if(!fechaISO) return ''; const p = String(fechaISO).split('-'); if(p.length>=3){ return p[2].padStart(2,'0')+'/'+ p[1].padStart(2,'0') + '/' + p[0]; } try{ const d = new Date(fechaISO); const dd = String(d.getDate()).padStart(2,'0'); const mm = String(d.getMonth()+1).padStart(2,'0'); const yy = d.getFullYear(); return dd+'/'+mm+'/'+yy; }catch(e){ return String(fechaISO); } }
+
+    function mostrarInfoEmpleado(e){
+      infoNombre.textContent='Nombre: '+(e?.nombre||'—');
+      infoCategoria.textContent='Categoría: '+(e?.categoria||'—');
+      infoTurno.textContent='Turno: '+(e?.turno||'—');
+      infoDescanso.textContent='Descanso: '+(e?.descanso||'—');
+    }
+
+    async function mostrarRegistrosTrabajador(id){
+      reporte.innerHTML=''; if(!id) return;
+      const hist = await cargarHistorialTrabajador(id);
+      const q=(buscarMatricula.value||'').trim().toLowerCase();
+      hist.filter(h=> (h.id||'').toString().toLowerCase().includes(q)).forEach(h=>{
+        const tr=document.createElement('tr');
+        const c=t=>{ const td=document.createElement('td'); td.textContent=t||''; return td; };
+        tr.appendChild(c(h.id)); tr.appendChild(c(h.nombre)); tr.appendChild(c(h.categoria)); tr.appendChild(c(h.turno)); tr.appendChild(c(h.descanso)); tr.appendChild(c(fmtMX(h.fecha))); tr.appendChild(c(h.incidencia));
+        reporte.appendChild(tr);
+      });
+    }
+
+    function renderRango(arr){
+      reporteRango.innerHTML='';
+      const incSel=(rangoIncidencia && rangoIncidencia.value)||'';
+      arr.filter(h=> !incSel || (String(h.incidencia||'')===incSel)).forEach(h=>{
+        const tr=document.createElement('tr');
+        const c=t=>{ const td=document.createElement('td'); td.textContent=String(t||''); return td; };
+        tr.appendChild(c(h.id)); tr.appendChild(c(h.nombre)); tr.appendChild(c(h.categoria)); tr.appendChild(c(h.turno)); tr.appendChild(c(h.descanso)); tr.appendChild(c(fmtMX(h.fecha))); tr.appendChild(c(h.incidencia));
+        reporteRango.appendChild(tr);
+      });
+      if(!reporteRango.children.length){ const tr=document.createElement('tr'); const td=document.createElement('td'); td.colSpan=7; td.textContent='Sin resultados para el rango indicado'; td.style.color='#94a3b8'; tr.appendChild(td); reporteRango.appendChild(tr); }
+    }
+
+    async function exportarRangoTrabajador(){
+      if(!window.XLSX){ alert('No se pudo cargar la librería XLSX. Coloca xlsx.full.min.js en /libs o habilita Internet.'); return; }
+      const id=(rangoMatricula.value||'').trim(); const fi=rangoInicio.value; const ff=rangoFin.value;
+      if(!id){ alert('Escribe la matrícula para el reporte.'); return; }
+      if(!fi || !ff){ alert('Selecciona fecha inicio y fecha fin.'); return; }
+      if(fi>ff){ alert('El rango no es válido: Fecha inicio es mayor que fecha fin.'); return; }
+      const arr=await cargarHistorialRangoTrabajador(id, fi, ff);
+      const incSel=(rangoIncidencia&&rangoIncidencia.value)||'';
+      const filtrados = (!incSel)? arr : arr.filter(h => (String(h.incidencia||''))===incSel);
+      if(!filtrados.length){ alert('No hay registros en el rango indicado con ese filtro.'); return; }
+      const rows=filtrados.map(h=>({ Matricula:h.id, Nombre:h.nombre, Categoria:h.categoria, Turno:h.turno, Descanso:h.descanso, FechaIncidencia:fmtMX(h.fecha), Incidencia:h.incidencia }));
+      const wb=XLSX.utils.book_new(); const ws=XLSX.utils.json_to_sheet(rows);
+      XLSX.utils.book_append_sheet(wb, ws, 'ReporteRango');
+      const suf=incSel? `_inc_${incSel}`:''; const fname=`Reporte_${id}_${fi}_a_${ff}${suf}.xlsx`;
+      XLSX.writeFile(wb, fname);
+    }
+
+    // ===== Empleados (Firestore) =====
+    async function loadEmpleadosFromFirestore(){
+      try{
+        const snap = await getDocs(collection(db, COL_E));
+        const list = []; snap.forEach(d=>{ const data=d.data(); list.push({ id:d.id, nombre:data.nombre||'', categoria:data.categoria||'', turno:data.turno||'', descanso:data.descanso||'' });});
+        empleados = list.sort((a,b)=> a.nombre.localeCompare(b.nombre,'es',{sensitivity:'base'}));
+        buildIndexById(); setChip(); updateFuente('Firestore');
+        alert(`Catálogo cargado desde Firestore: ${empleados.length} empleados.`);
+      }catch(err){ console.error('[FS] loadEmpleadosFromFirestore', err); alert('No se pudo cargar el catálogo desde Firestore.'); }
+    }
+
+    async function publishEmpleadosToFirestore(){
+      if(!empleados.length){ alert('No hay empleados en memoria. Carga primero un Excel.'); return; }
+      if(!confirm(`Se publicarán/actualizarán ${empleados.length} empleados en Firestore. ¿Continuar?`)) return;
+      try{
+        // Escrituras secuenciales (sin writeBatch) para simplicidad y evitar límites.
+        for(const emp of empleados){
+          await setDoc(doc(collection(db, COL_E), String(emp.id)), {
+            nombre: emp.nombre||'', categoria: emp.categoria||'', turno: emp.turno||'', descanso: emp.descanso||''
+          }, { merge:true });
+        }
+        alert(`Catálogo publicado: ${empleados.length} empleado(s).`);
+        updateFuente('Firestore');
+      }catch(err){ console.error('[FS] publishEmpleadosToFirestore', err); alert('Error publicando catálogo.'); }
+    }
+
+    // ===== Excel → Empleados (categoria/descanso) =====
+    function detectIndices(headersArr){
+      const idx = { id:null, nombre:null, categoria:null, turno:null, descanso:null };
+      const SYNS = {
+        nombre:   ['nombre','nombre completo','nom empleado','empleado','trabajador','colaborador','nombres y apellidos','apellidos y nombres'],
+        id:       ['id','matricula','matr','no nomina','nomina','num nomina','numero nomina','clave','clave empleado','no empleado','numero empleado'],
+        categoria:['categoria','categoría','puesto','cargo','rol','posicion','posición','nivel'],
+        turno:    ['turno','horario','jornada','shift'],
+        descanso: ['descanso','dia descanso','día descanso','desc','depto','departamento','area','área','unidad','sector','seccion','sección','division','división']
+      };
+      const HN = headersArr.map(h => ({ raw: String(h||''), n: norm(h) }));
+      const scoreHeader = (hn, target) => hn===target?100: (hn.startsWith(target)?70: (hn.includes(target)?40:0));
+      function bestIndexFor(field){ let best={i:null,s:-1}; HN.forEach((h,i)=>{ SYNS[field].forEach(t=>{ const s=scoreHeader(h.n,t); if(s>best.s) best={i,s};});}); return best.i; }
+      idx.nombre = bestIndexFor('nombre'); idx.id = bestIndexFor('id'); idx.categoria = bestIndexFor('categoria'); idx.turno = bestIndexFor('turno'); idx.descanso = bestIndexFor('descanso');
+      return idx;
+    }
+
+    async function askMappingManually(headersArr, idx){
+      const required = [ {k:'nombre',label:'Nombre'}, {k:'id',label:'Matrícula/ID'} ];
+      const optional = [ {k:'categoria',label:'Categoría'}, {k:'turno',label:'Turno'}, {k:'descanso',label:'Descanso'} ];
+      function pickIndex(label){ const list = headersArr.map((h,i)=>`${i}: ${h}`).join('\n'); const s = prompt(`No se detectó la columna de "${label}".\n\nEncabezados:\n${list}\n\nEscribe el número de columna que corresponde (o deja vacío para omitir):`); if (s==null || s.trim()==='') return null; const n=parseInt(s,10); return Number.isFinite(n) && n>=0 && n<headersArr.length ? n: null; }
+      for(const f of required){ if(idx[f.k]==null){ const c=pickIndex(f.label); if(c==null){ alert(`No se puede continuar sin asignar columna de "${f.label}".`); throw new Error('Mapeo cancelado'); } idx[f.k]=c; } }
+      for(const f of optional){ if(idx[f.k]==null){ const c=pickIndex(f.label); if(c!=null) idx[f.k]=c; } }
+      return idx;
+    }
+
+    function construirEmpleadosAuto(){
+      if (!rawRows.length){ alert('Primero carga un Excel de empleados.'); return; }
+      let idx = detectIndices(headers);
+      if(idx.nombre==null || idx.id==null){ try{ idx = askMappingManually(headers, idx); }catch(e){ return; } }
+      const out=[];
+      for(let i=1;i<rawRows.length;i++){
+        const row = rawRows[i]||[];
+        const nombre  = (idx.nombre!=null   && row[idx.nombre]!=null)   ? String(row[idx.nombre]).trim()   : '';
+        const id      = (idx.id!=null       && row[idx.id]!=null)       ? String(row[idx.id]).trim()       : '';
+        if(!nombre && !id) continue;
+        const categoria = (idx.categoria!=null && row[idx.categoria]!=null) ? String(row[idx.categoria]).trim() : '';
+        const turno     = (idx.turno!=null     && row[idx.turno]!=null)     ? String(row[idx.turno]).trim()     : '';
+        const descanso  = (idx.descanso!=null  && row[idx.descanso]!=null)  ? String(row[idx.descanso]).trim()  : '';
+        out.push({ id, nombre, categoria, turno, descanso });
+      }
+      empleados = out.sort((a,b)=> a.nombre.localeCompare(b.nombre,'es',{sensitivity:'base'}));
+      setChip(); buildIndexById(); updateFuente('Excel (memoria)');
+    }
+
+    function cargarExcel(file){
+      if(!window.XLSX){ alert('No se pudo cargar la librería XLSX. Para leer Excel, coloca xlsx.full.min.js en /libs o habilita Internet.'); return; }
+      const fr=new FileReader();
+      fr.onload=function(e){ try{ const data=new Uint8Array(e.target.result); const wb=XLSX.read(data,{type:'array'}); const ws=wb.Sheets[wb.SheetNames[0]]; const aoa=XLSX.utils.sheet_to_json(ws,{header:1,raw:true}); if(!aoa.length){ alert('La hoja está vacía.'); return; } headers=(aoa[0]||[]).map(x=> x==null? '': String(x)); rawRows=aoa; construirEmpleadosAuto(); }catch(err){ console.error(err); alert('Error leyendo el Excel: '+(err?.message||err)); } };
+      fr.readAsArrayBuffer(file);
+    }
+
+    // ===== Historial (registro / UI) =====
+    function keyDocH(fechaStr, id){ return `${fechaStr}_${String(id)}`; }
+
+    async function upsertHistorialDia(fechaStr, entry){
+      await setDoc(doc(collection(db, COL_H), keyDocH(fechaStr, entry.id)), {
+        id: String(entry.id), nombre: entry.nombre || '', categoria: entry.categoria || '', turno: entry.turno || '', descanso: entry.descanso || '', fecha: fechaStr, incidencia: String(entry.incidencia || '')
+      }, { merge: true });
+    }
+
+    async function buscarPorMatricula(id){
+      const key=(id||'').toString().trim(); if(!key){ alert('Escribe una matrícula válida.'); return null; }
+      let e = null; const list=indexById.get(key); if(list && list.length){ e = empleados[list[0]]; }
+      if(!e){ try{ const d = await getDoc(doc(collection(db, COL_E), key)); if(d.exists()){ const data=d.data(); e = { id:key, nombre:data.nombre||'', categoria:data.categoria||'', turno:data.turno||'', descanso:data.descanso||'' }; empleados.push(e); buildIndexById(); setChip(); updateFuente('Firestore (+ caché)'); } } catch(err){ console.error('[FS] get empleado', err); }
+      }
+      if(!e){ alert('No se encontró la matrícula: '+key); return null; }
+      mostrarInfoEmpleado(e);
+      ultimoTrabajador={ id:e.id, nombre:e.nombre, categoria:e.categoria, turno:e.turno, descanso:e.descanso };
+      await mostrarRegistrosTrabajador(e.id);
+      await actualizarFaltasUI(e);
+      return { e };
+    }
+
+    async function registrarPorMatricula(id, fechaObjetivo, inc){
+      const res=await buscarPorMatricula(id); if(!res) return; const { e }=res;
+      if(fechaObjetivo){ fecha.value=fechaObjetivo; }
+      if ((inc||'')==='FALTA'){
+        const faltasPrev = await contarFaltasMes(e.id, fecha.value);
+        if (faltasPrev >= 3){ alert('ATENCIÓN: '+ (e.nombre||'Trabajador') + ' ya cuenta con ' + faltasPrev + ' falta(s) en ' + (yyyy_mm(fecha.value)||'este mes') + '.'); }
+      }
+      const entry={ id:e.id, nombre:e.nombre, categoria:e.categoria, turno:e.turno, descanso:e.descanso, fecha:fecha.value, incidencia:inc||'' };
+      await upsertHistorialDia(fecha.value, entry);
+      await mostrarRegistrosTrabajador(e.id);
+      await actualizarFaltasUI(e);
+    }
+
+    async function actualizarFaltasUI(e){
+      try{ const id=e && e.id; if(!id) return; const fMes=await contarFaltasMes(id, fecha.value); const fTot=await contarFaltasHistorico(id); if(infoFaltas){ infoFaltas.textContent = `Faltas (mes): ${fMes} · Faltas (histórico): ${fTot}`; } }catch(err){ console.error(err); }
+    }
+
+    // Eventos
+    fileInput.addEventListener('change', ev=>{ const f=ev.target.files&&ev.target.files[0]; if(f) cargarExcel(f); });
+    btnLimpiar.addEventListener('click', ()=>{ empleados=[]; headers=[]; rawRows=[]; indexById.clear(); setChip(); mostrarInfoEmpleado(null); ultimoTrabajador=null; if(infoFaltas) infoFaltas.textContent='Faltas (mes): 0 · Faltas (histórico): 0'; updateFuente('(ninguna)'); reporte.innerHTML=''; reporteRango.innerHTML=''; });
+
+    matriculaQuick.addEventListener('keydown', async ev=>{ if(ev.key==='Enter'){ const id=matriculaQuick.value.trim(); if(!id) return; await buscarPorMatricula(id); } });
+    btnRegistrarQuick.addEventListener('click', async ()=>{ const id=matriculaQuick.value.trim(); const f=fechaQuick.value; const inc=incidenciaQuick.value; await registrarPorMatricula(id, f, inc); });
+    buscarMatricula.addEventListener('input', async ()=>{ if(!ultimoTrabajador) return; await mostrarRegistrosTrabajador(ultimoTrabajador.id); });
+    if(ordenTrab){ ordenTrab.addEventListener('change', async ()=>{ if(!ultimoTrabajador) return; await mostrarRegistrosTrabajador(ultimoTrabajador.id); }); }
+    fechaQuick.addEventListener('change', async ()=>{ if(ultimoTrabajador) await actualizarFaltasUI(ultimoTrabajador); });
+    fecha.addEventListener('change', async ()=>{ if(ultimoTrabajador) await actualizarFaltasUI(ultimoTrabajador); });
+
+    btnRangoBuscar.addEventListener('click', async ()=>{ const id=(rangoMatricula.value||'').trim(); const fi=rangoInicio.value; const ff=rangoFin.value; if(!id){ alert('Escribe la matrícula para consultar el rango.'); return; } if(!fi || !ff){ alert('Selecciona fecha inicio y fecha fin.'); return; } if(fi>ff){ alert('El rango no es válido: Fecha inicio es mayor que fecha fin.'); return; } const arr=await cargarHistorialRangoTrabajador(id, fi, ff); renderRango(arr); });
+    btnReporteExcel.addEventListener('click', async ()=>{ await exportarRangoTrabajador(); });
+
+    btnLoadEmpleadosFS.addEventListener('click', async ()=>{ await loadEmpleadosFromFirestore(); });
+    btnPublishEmpleadosFS.addEventListener('click', async ()=>{ await publishEmpleadosToFirestore(); });
+
+    // Carga automática silenciosa
+    loadEmpleadosFromFirestore().catch(()=>{});
+  });
+})();
+</script>
+</body>
+</html>
